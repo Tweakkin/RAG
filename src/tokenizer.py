@@ -132,13 +132,11 @@ def inverse_document_frequency(
     df: dict[str, int],
     total_chunks: int
 ) -> dict[str, float]:
-    """Calculate smoothed IDF weights from chunk document frequencies."""
+    """Calculate IDF weights from chunk document frequencies."""
     idf: dict[str, float] = {}
 
     for word, count in df.items():
-        idf[word] = math.log(
-            (total_chunks + 1) / (count + 1)
-        ) + 1
+        idf[word] = math.log(total_chunks / count) + 1
     return idf
 
 
@@ -152,7 +150,7 @@ def prepare_chunks(
 
     Returns:
         A tuple containing token counts for each chunk, in input order,
-        and the collection-wide smoothed IDF weights.
+        and the collection-wide IDF weights.
 
     Raises:
         ValueError: If a chunk's text is not a string.
@@ -170,7 +168,7 @@ def prepare_chunks(
     for chunk_tokens in chunks_tokens:
         chunks_term_frequencies.append(term_frequency(chunk_tokens))
 
-    # Calculate collection-wide DF, then smoothed IDF weights.
+    # Calculate collection-wide DF, then IDF weights.
     document_frequencies = document_frequency(chunks_tokens)
     total_chunks = len(chunks_dict)
     inverse_document_frequencies = inverse_document_frequency(
@@ -194,7 +192,7 @@ def score_chunks(
     Returns:
         One score per chunk, in the same order as the input chunks.
         An empty question gives zero scores; no chunks gives an empty list.
-        Scores sum logarithmic chunk TF times smoothed IDF for unique query tokens.
+        Scores sum logarithmic chunk TF times IDF for unique query tokens.
         Common question words contribute 20% of their normal value.
     """
     # Expand question identifiers selectively to avoid noisy short parts.

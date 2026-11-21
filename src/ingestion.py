@@ -4,11 +4,10 @@ import ast
 
 # Walk through folders, reads files (.py, .md, .txt)
 # And returns their paths and original content
-# Report unreadable files
+# Skip unreadable files
 def ingest_path(path: str) -> Dict[str, str] | None:
     try:
         if not os.path.isdir(path):
-            print(f"Not a valid directory: {path}")
             return None
         files_saved: Dict[str, str] = {}
         for curr_folder, sub_folders, filenames in os.walk(path):
@@ -19,11 +18,9 @@ def ingest_path(path: str) -> Dict[str, str] | None:
                         with open(file_path, "r", encoding="utf-8", newline="") as f:
                             content = f.read()
                         files_saved[file_path] = content
-                except (OSError, UnicodeDecodeError) as e:
-                    print(f"Could not read {file_path}: {e}")
+                except (OSError, UnicodeDecodeError):
                     continue
-    except Exception as e:
-        print(f"Error: {e}")
+    except Exception:
         return None
 
     return files_saved
@@ -73,8 +70,7 @@ def convert_py_to_chunks(files_content: Dict[str, str], max_chunk_size: int = 20
         if file_path.endswith(".py"):
             try:
                 tree = ast.parse(content)
-            except SyntaxError as e:
-                print(f"Could not parse {file_path}: {e}")
+            except SyntaxError:
                 continue
             splitted = content.splitlines(keepends=True)
             tree_list = tree.body

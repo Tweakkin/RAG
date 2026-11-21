@@ -46,8 +46,7 @@ def convert_py_to_chunks(files_content: Dict[str, str], max_chunk_size: int = 20
         if file_path.endswith(".py"):
             try:
                 tree = ast.parse(content)
-            except SyntaxError as e:
-                print(f"Could not parse {file_path}: {e}")
+            except SyntaxError:
                 continue
             splitted = content.splitlines(keepends=True)
             tree_list = tree.body

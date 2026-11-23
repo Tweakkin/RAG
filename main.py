@@ -5,6 +5,7 @@ from src.tf_idf import prepare_chunks
 import hashlib
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def load_index(
@@ -19,19 +20,21 @@ def load_index(
     return all_chunks, chunks_tf, idf
 
 
-def main() -> int:
-    """Load or build the index and retrieve matches for a question."""
-    # Stop here if ingestion fails; later steps need valid file contents.
-    try:
-        files = ingest_path("data/raw/vllm-0.10.1")
-    except Exception:
-        return 1
+def index(max_chunk_size: int = 2000) -> None:
+    """Build and save the index for the files under data/raw/."""
+    if type(max_chunk_size) is not int or not 1 <= max_chunk_size <= 2000:
+        raise SystemExit("--max_chunk_size must be an integer between 1 and 2000")
 
-    if files is None:
-        return 1
-
+    files = ingest_path("data/raw/")
     if not files:
-        return 0
+        raise SystemExit("No readable source files found under data/raw/")
+
+    # Pass the selected size to both chunkers before computing TF-IDF.
+    all_chunks = convert_py_to_chunks(files, max_chunk_size=max_chunk_size)
+    all_chunks += convert_to_chunks(files, max_chunk_size=max_chunk_size)
+    if not all_chunks:
+        raise SystemExit("No chunks were produced from data/raw/")
+    chunks_tf, idf = prepare_chunks(all_chunks)
 
     # Store one current content hash under each file's path.
     file_hashes: dict[str, str] = {}
@@ -45,57 +48,121 @@ def main() -> int:
         # Get a hash string that can be saved in JSON and compared later.
         file_hashes[file_path] = hash_object.hexdigest()
 
-    # Load the saved index if it already exists.
-    cache_path = Path("data/processed/index.json")
-    if cache_path.exists():
-        try:
-            all_chunks, chunks_tf, idf = load_index(cache_path)
-        except Exception:
-            return 1
-    else:
-        # Stop if chunking fails instead of using an undefined all_chunks.
-        try:
-            all_chunks = convert_py_to_chunks(files) + convert_to_chunks(files)
-        except Exception:
-            return 1
+    index_data = {
+        "file_hashes": file_hashes,
+        "chunks": all_chunks,
+        "chunks_tf": chunks_tf,
+        "idf": idf,
+    }
 
-        if not all_chunks:
-            return 0
-
-        # Prepare corpus statistics once so later questions can reuse them.
-        try:
-            chunks_tf, idf = prepare_chunks(all_chunks)
-            # Create the output folder if it doesn't exist.
-            Path("data/processed").mkdir(parents=True, exist_ok=True)
-
-            # Collect everything needed to search later.
-            index = {
-                # Save hashes of the same files used to build these chunks.
-                "file_hashes": file_hashes,
-                "chunks": all_chunks,
-                "chunks_tf": chunks_tf,
-                "idf": idf,
-            }
-
-            # Save it to a JSON file.
-            with open("data/processed/index.json", "w", encoding="utf-8") as file:
-                json.dump(index, file, indent=2)
-        except Exception:
-            return 1
-
-    question = (
-        "What command can be used to evaluate the accuracy of a quantized "
-        "model using lm_eval with vLLM?"
-    )
+    # Keep the default filename and save custom sizes separately.
+    cache_name = "index.json" if max_chunk_size == 2000 else f"index_{max_chunk_size}.json"
+    cache_path = Path("data/processed") / cache_name
     try:
-        top_chunks = retrieve(question, all_chunks, chunks_tf, idf, k=5)
-    except Exception:
-        return 1
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        # Replace the previous index after the complete JSON has been written.
+        with TemporaryDirectory(dir=cache_path.parent) as temporary_directory:
+            temporary_path = Path(temporary_directory) / cache_name
+            with temporary_path.open("w", encoding="utf-8") as file:
+                json.dump(index_data, file, indent=2)
+            temporary_path.replace(cache_path)
+    except OSError as error:
+        raise SystemExit(f"Could not save the index: {error}") from error
+    print(f"Index saved to {cache_path}")
 
-    print(top_chunks)
-    context = "\n\n".join(chunk["text"] for chunk in top_chunks)
-    return 0
+
+def search(
+    query: str,
+    k: int = 5,
+    index_path: str = "data/processed/index.json",
+) -> list[dict[str, str | int]]:
+    """Return up to k ranked source locations for one query."""
+    if not isinstance(query, str) or not query.strip() or type(k) is not int or k <= 0:
+        return []
+
+    try:
+        chunks, chunks_tf, idf = load_index(Path(index_path))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"Could not load index: {error}") from error
+
+    matches = retrieve(query, chunks, chunks_tf, idf, k=k)
+    return _source_locations(matches)
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+def _source_locations(
+    matches: list[dict[str, str | int]],
+) -> list[dict[str, str | int]]:
+    return [
+        {
+            "file_path": chunk["file_path"],
+            "first_character_index": chunk["first_character_index"],
+            "last_character_index": chunk["last_character_index"],
+        }
+        for chunk in matches
+    ]
+
+
+def build_context(sources) -> str:
+    """Combine the passages at the given source locations in ranked order."""
+    passages = []
+
+    for source in sources:
+        file_path = source["file_path"]
+        start = source["first_character_index"]
+        end = source["last_character_index"]
+
+        with open(file_path, encoding="utf-8", newline="") as file:
+            file_text = file.read()
+
+        passage = file_text[start:end]
+        passages.append(f"Source: {file_path}\n{passage}")
+
+    return "\n\n".join(passages)
+
+
+def search_dataset(
+    dataset_path: str,
+    save_directory: str,
+    k: int = 5,
+    index_path: str = "data/processed/index.json",
+) -> None:
+    """Search each question in a dataset and save the ranked source locations."""
+    if type(k) is not int or k <= 0:
+        raise SystemExit("--k must be a positive integer")
+
+    try:
+        input_path = Path(dataset_path)
+        saved_index_path = Path(index_path)
+        output_path = Path(save_directory) / input_path.name
+        if output_path.resolve() in (input_path.resolve(), saved_index_path.resolve()):
+            raise ValueError("Choose an output folder that preserves the dataset and index.")
+
+        with input_path.open(encoding="utf-8") as file:
+            questions = json.load(file)["rag_questions"]
+        if not isinstance(questions, list):
+            raise ValueError("rag_questions must be a list.")
+
+        # Load the index once for the entire dataset.
+        chunks, chunks_tf, idf = load_index(saved_index_path)
+        results = []
+        for item in questions:
+            question_id = item["question_id"]
+            question = item["question"]
+            if not isinstance(question, str):
+                raise ValueError("Each question must be a string.")
+            matches = retrieve(question, chunks, chunks_tf, idf, k=k) if question.strip() else []
+            results.append({
+                "question_id": question_id,
+                "question": question,
+                "retrieved_sources": _source_locations(matches),
+            })
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output_path.parent) as temporary_directory:
+            temporary_path = Path(temporary_directory) / output_path.name
+            with temporary_path.open("w", encoding="utf-8") as file:
+                json.dump({"search_results": results, "k": k}, file, indent=2)
+            temporary_path.replace(output_path)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"Dataset search failed: {error}") from error
+    print(f"Search results saved to {output_path}")

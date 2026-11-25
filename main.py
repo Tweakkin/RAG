@@ -72,13 +72,17 @@ def index(max_chunk_size: int = 2000) -> None:
 
 
 def search(
-    query: str,
+    query: str = "",
     k: int = 5,
     index_path: str = "data/processed/index.json",
 ) -> list[dict[str, str | int]]:
     """Return up to k ranked source locations for one query."""
-    if not isinstance(query, str) or not query.strip() or type(k) is not int or k <= 0:
+    if not isinstance(query, str) or not query.strip():
+        print('Usage: uv run python -m src search "your question" [--k 5]')
         return []
+
+    if type(k) is not int or k <= 0:
+        raise SystemExit("--k must be a positive integer")
 
     try:
         chunks, chunks_tf, idf = load_index(Path(index_path))
@@ -86,6 +90,8 @@ def search(
         raise SystemExit(f"Could not load index: {error}") from error
 
     matches = retrieve(query, chunks, chunks_tf, idf, k=k)
+    if not matches:
+        print("No matching passages found.")
     return _source_locations(matches)
 
 
@@ -120,13 +126,30 @@ def build_context(sources) -> str:
     return "\n\n".join(passages)
 
 
+def build_prompt(question: str, context: str) -> str:
+    """Combine answer instructions, retrieved passages, and the question."""
+    return (
+        "Answer using only the passages below. "
+        "If they don't contain enough information, say so.\n\n"
+        f"Passages:\n{context}\n\n"
+        f"Question:\n{question}"
+    )
+
+
 def search_dataset(
-    dataset_path: str,
-    save_directory: str,
+    dataset_path: str = "",
+    save_directory: str = "",
     k: int = 5,
     index_path: str = "data/processed/index.json",
 ) -> None:
     """Search each question in a dataset and save the ranked source locations."""
+    if any(not isinstance(path, str) or not path.strip() for path in (dataset_path, save_directory)):
+        print(
+            "Usage: uv run python -m src search_dataset "
+            "--dataset_path questions.json --save_directory results/ [--k 5]"
+        )
+        return
+
     if type(k) is not int or k <= 0:
         raise SystemExit("--k must be a positive integer")
 

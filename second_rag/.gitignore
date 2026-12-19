@@ -1,0 +1,11 @@
+/data/
+/datasets_public/
+/info/
+*.zip
+__pycache__/
+*.pyc
+.venv/
+/practice.txt
+/.mypy_cache/
+/.cache/
+/tmp/
